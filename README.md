@@ -32,9 +32,6 @@ python -m pip install numpy matplotlib
 python -m pip install -e .
 ```
 
-The editable installation adds the dependencies listed in [setup.py](./setup.py), including `blobfile`, `tqdm`, and `h5py`. `matplotlib` is also needed because the wavelet module imports it. The current data loaders use serial HDF5 reads, so an MPI-enabled build of `h5py` is not required. Alternative PyTorch builds are documented in the [official installation archive](https://pytorch.org/get-started/previous-versions/#v1131).
-
-Unless specified otherwise, run the following commands from the repository root.
 
 ## Data Preparation
 
@@ -101,7 +98,7 @@ The separate script [preprocessing-lagr_u3c-split_1024-diffusion.py](./datasets/
 
 DPS reconstruction uses an unconditional model trained with **`--use_continuous_diffusion True`**. The model architecture and normalization used for reconstruction must match those used during training.
 
-The following example uses the architecture in [train.sh](./train.sh) and explicitly sets a training-step target of 400,000:
+The following example uses the architecture in [train.sh](./train.sh) .
 
 ```bash
 export OPENAI_LOGDIR="experiments/lagr_u3c_1024_train"
@@ -131,13 +128,27 @@ The examples use `weights/ema_0.9999_400000.pt`, matching the checkpoint filenam
 
 ### Haar coarse-scale observations
 
-The task `scale_reconstruction_level<level>` compares the Haar approximation coefficients of the predicted clean signal with those of the reference trajectory. In [tfg_diffusion/tasks.py](./tfg_diffusion/tasks.py), the observation operator groups every $q = 2^{\ell}$ consecutive points and computes
+The task `scale_reconstruction_level<level>` sets the coarse-graining level $J$. For each velocity component, Eq. (5) expresses the observed coarse trajectory in the Haar scaling basis,
 
 $$
-A_{\ell}(x)_k = \sqrt{q}\,\frac{1}{q}\sum_{j=0}^{q-1}x_{kq+j}.
+V^J(t)=\sum_k a_J(k)\,\phi_{J,k}(t).
 $$
 
-DPS uses the gradient of the negative squared discrepancy between $A_{\ell}(x)$ and the reference coefficients to guide sampling. The reference is loaded as a full-resolution trajectory, but the guidance loss uses only its coarse-scale coefficients.
+In [tfg_diffusion/tasks.py](./tfg_diffusion/tasks.py), each coefficient is computed from a block of $2^J$ samples. With zero-based sample indices and trajectory length $K$, the discrete orthonormal Haar coefficient is
+
+$$
+a_J(k)=2^{-J/2}\sum_{r=0}^{2^J-1}V(t_{2^J k+r}),
+\qquad k=0,\ldots,K/2^J-1.
+$$
+
+The reconstruction samples the unresolved fluctuations conditioned on $V^J$, as in Eq. (6). At reverse step $m$, the model samples $V_{m-1}$ and predicts the clean trajectory $\hat V_{0\mid m}$ from $V_m$. Its level-$J$ approximation is $\hat V^J_{0\mid m}$. Equation (7) corrects the sampled state using the squared discrepancy from Eq. (A4),
+
+$$
+V_{m-1}\leftarrow V_{m-1}
+-\xi\,\nabla_{V_m}\left\|V^J-\hat V^J_{0\mid m}\right\|^2.
+$$
+
+Here $\xi$ is the guidance strength. Because the Haar basis is orthonormal, the squared discrepancy between the two coarse trajectories equals the sum of squared differences between their approximation coefficients. The script loads a full-resolution reference and uses only those coefficients for guidance.
 
 Use a nonnegative integer level for which the sequence length is divisible by `2**level`. Larger levels retain fewer coarse-scale observations.
 
@@ -168,7 +179,7 @@ python scripts/tfg_sample_wave_sum_1024.py \
 
 The example uses the level and guidance strength in [sample.sh](./sample.sh), with a smaller sample count for an initial run. Set `--dataset_name test` to use the test split. Always specify `--task` explicitly: the script's current default task name is not recognized by the task loader.
 
-`--guidance_strength` controls the coefficient-matching gradient. The current implementation applies a fixed multiplier without the residual-norm normalization used in the original DPS schedule. Tune the strength for the chosen level and checkpoint; the example is not an optimal setting for every task.
+`--guidance_strength` controls the coefficient-matching gradient. The current implementation applies a fixed multiplier without the residual-norm normalization used in the original DPS schedule. Tune the strength for the chosen level and checkpoint; the example uses 0.01 from `sample.sh`, while Appendix B reports $\xi=0.16$ for both $J=5$ and $J=7$.
 
 The loader cycles through the selected split. For one reconstruction per reference trajectory, keep `--num_samples` within the split size. Full batches are the simplest configuration; the example assumes at least 64 validation trajectories. Sampling seeds also depend on the process/GPU mapping, so retain that mapping when reproducing a run.
 
@@ -227,5 +238,5 @@ Each archive stores its array under `arr_0`; the final reconstructed trajectory 
 ## Notes on the Current Code
 
 - The main workflow documented here is three-component Haar/DPS reconstruction. The `--guidance_name tfg` option is present in the argument parser, but its `guide_step` implementation is currently a placeholder. Use `dps` for the reconstruction examples.
-- Legacy mask-based scripts remain in the repository, but the current palette data loader supplies only `cond` and does not accept `mask_mode`. In addition, `scripts/tfg_sample.py` imports an unavailable `tfg_diffusion_Li` module. Those entry points require updates before use.
+- Legacy mask-based scripts remain in the repository, but the current palette data loader supplies only `cond` and does not accept `mask_mode`.
 - [train.sh](./train.sh), [sample.sh](./sample.sh), and the standalone 1024-point preprocessing script contain machine-specific paths. Use the repository-relative examples above or update the paths before running those files.
